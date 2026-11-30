@@ -55,7 +55,14 @@ typedef struct FFNVTegraDecodeContext {
 } FFNVTegraDecodeContext;
 
 typedef struct FFNVTegraDecodeFrame {
-    FFNVTegraDecodeContext *ctx;
+    /*
+     * Frames can outlive the hwaccel context (eg. reordered frames output after
+     * a hwaccel reinit), so keep our own device reference instead of a context pointer
+     */
+    AVBufferRef *hw_device_ref;
+    AVNVTegraChannel *channel;
+    uint32_t status_off;
+    bool is_nvjpg;
     AVBufferRef *input_map_ref;
     uint32_t fence;
     uint32_t bitstream_len;
