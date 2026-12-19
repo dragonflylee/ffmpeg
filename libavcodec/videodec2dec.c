@@ -886,6 +886,11 @@ static const AVClass videodec2_dec_class = {
     .version    = LIBAVUTIL_VERSION_INT,
 };
 
+static const AVCodecHWConfigInternal *const videodec2_hw_configs[] = {
+    HW_CONFIG_INTERNAL(NV12),
+    NULL
+};
+
 const FFCodec ff_h264_videodec2_decoder = {
     .p.name         = "h264_videodec2",
     CODEC_LONG_NAME("H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (PS4 Videodec2)"),
@@ -902,5 +907,6 @@ const FFCodec ff_h264_videodec2_decoder = {
     .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP |
                       FF_CODEC_CAP_NOT_INIT_THREADSAFE,
     .bsfs           = "h264_mp4toannexb",
+    .hw_configs     = videodec2_hw_configs,
     .p.wrapper_name = "videodec2",
 };
