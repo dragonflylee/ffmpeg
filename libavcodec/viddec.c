@@ -16,6 +16,11 @@
 static int viddec_g_active_codec = -1;
 static unsigned long long viddec_g_frames_out;
 
+const AVCodecHWConfigInternal *const viddec_hw_configs[] = {
+    HW_CONFIG_INTERNAL(NV12),
+    NULL
+};
+
 int viddec_active_codec(void)
 {
     return viddec_g_active_codec;
