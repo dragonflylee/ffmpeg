@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "libavcodec/avcodec.h"
+#include "libavcodec/hwconfig.h"
 #include "libavutil/frame.h"
 #include "libavutil/time.h"
 
@@ -84,6 +85,8 @@ int viddec_drained(ViddecBackend *b);
  * viddec decoder is active. */
 int viddec_active_codec(void);
 unsigned long long viddec_frames_out(void);
+
+extern const AVCodecHWConfigInternal *const viddec_hw_configs[];
 
 int viddec_h264_config_from_avcc(const uint8_t *extradata, size_t extradata_size,
                                  uint8_t **out, size_t *out_size);
