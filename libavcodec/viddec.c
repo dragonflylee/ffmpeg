@@ -51,6 +51,7 @@ int viddec_create(ViddecBackend *b, AVCodecContext *avctx, int codec,
     b->ready = NULL;
     b->eos_sent = false;
     b->eos_done = false;
+    b->eos_pending = false;
 
     cfg.codec = (ViddecCodec)codec;
     cfg.width = avctx->coded_width > 0 ? avctx->coded_width : avctx->width;
@@ -129,13 +130,16 @@ int viddec_submit(ViddecBackend *b, const uint8_t *data, size_t size,
     }
 
     rc = videoDecoderSubmit(&b->dec, data, size, (s64)pts_ns,
-                            eos ? true : false, 0);
+                            eos ? true : false, VIDDEC_SUBMIT_TIMEOUT_NS);
     if (R_FAILED(rc)) {
         if (rc == KERNELRESULT(TimedOut)) {
-            if (!eos && b->ts_count > 0) {
-                b->ts_count--;
-            }
             b->n_eagain++;
+            if (eos) {
+                b->eos_pending = true;
+                return AVERROR(EAGAIN);
+            }
+            if (b->ts_count > 0)
+                b->ts_count--;
             if (!b->eagain_since) {
                 b->eagain_since = av_gettime();
             } else if (av_gettime() - b->eagain_since > 5000000) {
@@ -158,6 +162,7 @@ int viddec_submit(ViddecBackend *b, const uint8_t *data, size_t size,
     b->eagain_since = 0;
     if (eos) {
         b->eos_sent = true;
+        b->eos_pending = false;
         b->n_eos++;
     } else {
         b->n_submit++;
@@ -237,11 +242,14 @@ static int viddec_fetch(ViddecBackend *b, AVCodecContext *avctx, AVFrame **out)
     }
     if (have_ts) {
         frame->pts = ts.pts;
-        frame->pkt_dts = ts.pts;
+        frame->pkt_dts = ts.dts != AV_NOPTS_VALUE ? ts.dts : ts.pts;
     } else if (vf.end_of_stream) {
         frame->pts = viddec_ns_to_pts(avctx, (int64_t)vf.timestamp_ns);
         frame->pkt_dts = frame->pts;
     } else {
+        av_log(avctx, AV_LOG_WARNING,
+               "viddec: dropping frame with no matching timestamp (ts_ns=%lld)\n",
+               (long long)vf.timestamp_ns);
         videoDecoderReleaseFrame(&b->dec, &vf);
         av_frame_free(&frame);
         b->n_empty++;
@@ -411,6 +419,7 @@ void viddec_flush(ViddecBackend *b)
     b->ts_count = 0;
     b->eos_sent = false;
     b->eos_done = false;
+    b->eos_pending = false;
 }
 
 void viddec_close(ViddecBackend *b)
@@ -495,18 +504,30 @@ int viddec_h264_config_from_avcc(const uint8_t *extradata, size_t extradata_size
     p++;
     *out_size = 0;
     for (i = 0; i < num_sps; i++) {
-        uint16_t n = (uint16_t)(p[0] << 8 | p[1]);
+        uint16_t n;
+        if (p + 2 > extradata + extradata_size)
+            goto truncated;
+        n = (uint16_t)(p[0] << 8 | p[1]);
         p += 2;
+        if (p + n > extradata + extradata_size)
+            goto truncated;
         memcpy(dst + *out_size, sc, 4);
         *out_size += 4;
         memcpy(dst + *out_size, p, n);
         *out_size += n;
         p += n;
     }
+    if (p + 1 > extradata + extradata_size)
+        goto truncated;
     num_pps = *p++;
     for (i = 0; i < num_pps; i++) {
-        uint16_t n = (uint16_t)(p[0] << 8 | p[1]);
+        uint16_t n;
+        if (p + 2 > extradata + extradata_size)
+            goto truncated;
+        n = (uint16_t)(p[0] << 8 | p[1]);
         p += 2;
+        if (p + n > extradata + extradata_size)
+            goto truncated;
         memcpy(dst + *out_size, sc, 4);
         *out_size += 4;
         memcpy(dst + *out_size, p, n);
@@ -515,6 +536,10 @@ int viddec_h264_config_from_avcc(const uint8_t *extradata, size_t extradata_size
     }
     *out = dst;
     return 0;
+
+truncated:
+    av_free(dst);
+    return AVERROR_INVALIDDATA;
 }
 
 /* Scan Annex-B for first SPS (nal 7) + PPS (nal 8) */
@@ -701,7 +726,7 @@ int viddec_avcc_to_annexb(const uint8_t *src, size_t src_size,
         need += 4 + n;
         p += n;
     }
-    if (p != end)
+    if (end - p >= nal_len_size)
         return AVERROR_INVALIDDATA;
     if (need == 0)
         return AVERROR_INVALIDDATA;

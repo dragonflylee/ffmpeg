@@ -384,8 +384,15 @@ static int viddec_h264_receive_frame(AVCodecContext *avctx, AVFrame *frame)
     if (ret < 0)
         return ret;
 
+    if (ctx->be.eos_pending && !ctx->be.eos_done) {
+        ret = viddec_submit(&ctx->be, NULL, 0, 0,
+                            AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0, 1);
+        if (ret < 0 && ret != AVERROR(EAGAIN))
+            return ret;
+    }
+
     /* 2. Feed one packet if none pending */
-    if (!ctx->pending) {
+    if (!ctx->pending && !ctx->be.eos_sent && !ctx->be.eos_pending) {
         AVPacket pkt = { 0 };
         ret = ff_decode_get_packet(avctx, &pkt);
         if (ret == AVERROR_EOF) {

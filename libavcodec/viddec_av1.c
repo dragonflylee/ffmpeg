@@ -3,10 +3,14 @@
  * Drako3d hardware decoder for Nintendo Switch 2
  */
 
+#include <string.h>
+
 #include "avcodec.h"
 #include "codec_internal.h"
 #include "decode.h"
 #include "packet.h"
+#include "cbs.h"
+#include "cbs_av1.h"
 #include "libavutil/log.h"
 #include "libavutil/mem.h"
 #include "viddec.h"
@@ -22,12 +26,38 @@ typedef struct {
     int inited;
 } ViddecAv1Context;
 
+static int viddec_av1_bit_depth(AVCodecContext *avctx)
+{
+    CodedBitstreamContext *cbc;
+    CodedBitstreamFragment frag = { 0 };
+    const CodedBitstreamAV1Context *av1;
+    int ret, depth = 8;
+
+    if (!avctx->extradata_size)
+        return 8;
+
+    ret = ff_cbs_init(&cbc, AV_CODEC_ID_AV1, avctx);
+    if (ret < 0)
+        return 8;
+
+    ret = ff_cbs_read_extradata_from_codec(cbc, &frag, avctx);
+    av1 = cbc->priv_data;
+    if (ret >= 0 && av1->sequence_header)
+        depth = av1->bit_depth;
+
+    ff_cbs_fragment_reset(&frag);
+    ff_cbs_close(&cbc);
+    return depth;
+}
+
 static int viddec_av1_init(AVCodecContext *avctx)
 {
     ViddecAv1Context *ctx = avctx->priv_data;
     memset(&ctx->be, 0, sizeof(ctx->be));
     ctx->pending = NULL;
     ctx->inited = 0;
+    if (viddec_av1_bit_depth(avctx) > 8)
+        return AVERROR(ENOSYS);
     avctx->pix_fmt = AV_PIX_FMT_NV12;
     avctx->has_b_frames = 2;
 #ifdef __SWITCH2__
@@ -37,7 +67,7 @@ static int viddec_av1_init(AVCodecContext *avctx)
     if (avctx->coded_width > 0 && avctx->coded_height > 0) {
         static const char mime[] = "video/av1";
         int ret = viddec_create(&ctx->be, avctx, VIDDEC_CODEC_ID, 1,
-                                mime, sizeof(mime));
+                                mime, strlen(mime));
         if (ret < 0)
             return ret;
         ctx->inited = 1;
@@ -56,7 +86,14 @@ static int viddec_av1_receive_frame(AVCodecContext *avctx, AVFrame *frame)
     if (ret < 0)
         return ret;
 
-    if (!ctx->pending) {
+    if (ctx->be.eos_pending && !ctx->be.eos_done) {
+        ret = viddec_submit(&ctx->be, NULL, 0, 0,
+                            AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0, 1);
+        if (ret < 0 && ret != AVERROR(EAGAIN))
+            return ret;
+    }
+
+    if (!ctx->pending && !ctx->be.eos_sent && !ctx->be.eos_pending) {
         AVPacket pkt = { 0 };
         ret = ff_decode_get_packet(avctx, &pkt);
         if (ret == AVERROR_EOF) {
@@ -77,7 +114,7 @@ static int viddec_av1_receive_frame(AVCodecContext *avctx, AVFrame *frame)
 #ifdef __SWITCH2__
                 static const char mime[] = "video/av1";
                 ret = viddec_create(&ctx->be, avctx, VIDDEC_CODEC_ID, 1,
-                                    mime, sizeof(mime));
+                                    mime, strlen(mime));
                 if (ret < 0) {
                     av_packet_unref(&pkt);
                     return ret;

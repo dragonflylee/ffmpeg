@@ -26,6 +26,8 @@ typedef struct { int dummy; } VideoFrame;
 /* Consecutive failed images before the decoder is considered wedged. */
 #define VIDDEC_MAX_GETFRAME_ERRORS 16
 
+#define VIDDEC_SUBMIT_TIMEOUT_NS 10000000
+
 /* Packet timebase <-> the service's nanosecond timestamps (viddec.c). */
 int64_t viddec_pts_to_ns(AVCodecContext *avctx, int64_t pts);
 int64_t viddec_ns_to_pts(AVCodecContext *avctx, int64_t ns);
@@ -42,6 +44,7 @@ typedef struct ViddecBackend {
     bool created;
     bool eos_sent;
     bool eos_done;
+    bool eos_pending;
     int codec;              /* ViddecCodec value  */
     int tiling_block;       /* 1: block-linear (AV1), 0: pitch-linear */
 
