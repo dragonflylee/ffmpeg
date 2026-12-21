@@ -131,6 +131,8 @@ typedef struct VitaDecodeContextImpl {
     int flags;
     int option_dr;
 
+    int draining_errors;
+
     int frame_width;
     int frame_height;
     int frame_pitch;
@@ -426,8 +428,7 @@ static const SPS* find_actived_h264_sps(AVCodecContext *avctx, H264ParamSets *ps
 {
     const SPS *sps = NULL;
     for (int i = 0; i < MAX_SPS_COUNT; i++) {
-        AVBufferRef *ref = ps->sps_list[i];
-        const SPS *it = ref ? (const SPS*) ref->data : NULL;
+        const SPS *it = ps->sps_list[i];
         if (!it)
             continue;
 
@@ -785,6 +786,8 @@ static void vita_flush(AVCodecContext *avctx)
     ret = sceAvcdecDecodeFlush(&ctx->decoder_ctrl);
     if (ret)
         av_log(avctx, AV_LOG_ERROR, "vita_h264 flush: failed 0x%x\n", ret);
+
+    ctx->draining_errors = 0;
 }
 
 static AVRational* select_time_base(AVCodecContext *avctx)
@@ -1004,9 +1007,6 @@ static inline int decode_simple_internal(AVCodecContext *avctx, AVFrame *frame)
     if (!(codec->caps_internal & FF_CODEC_CAP_SETS_PKT_DTS))
         frame->pkt_dts = pkt->dts;
 
-    if(!avctx->has_b_frames)
-        frame->pkt_pos = pkt->pos;
-
     actual_got_frame = got_frame;
 
     if (frame->flags & AV_FRAME_FLAG_DISCARD)
@@ -1017,9 +1017,11 @@ static inline int decode_simple_internal(AVCodecContext *avctx, AVFrame *frame)
 
     if (avci->draining && !actual_got_frame) {
         if (ret < 0) {
-            int nb_errors_max = 21;
+            VitaDecodeContextImpl *ctx = get_ctx_impl(avctx);
+            int nb_errors_max = 20 + (HAVE_THREADS && avctx->active_thread_type & FF_THREAD_FRAME ?
+                                avctx->thread_count : 1);
 
-            if (avci->nb_draining_errors++ >= nb_errors_max) {
+            if (ctx->draining_errors++ >= nb_errors_max) {
                 av_log(avctx, AV_LOG_ERROR, "Too many errors when draining, this is a bug. "
                        "Stop draining and force EOF.\n");
                 avci->draining_done = 1;
