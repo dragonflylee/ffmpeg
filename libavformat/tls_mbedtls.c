@@ -39,6 +39,74 @@
 #include "libavutil/parseutils.h"
 #include "libavutil/avstring.h"
 
+#if defined(__SWITCH__)
+#include <switch.h>
+
+typedef struct SwitchCACert {
+    unsigned char *der;
+    size_t         size;
+} SwitchCACert;
+
+static SwitchCACert *switch_ca_certs;
+static int           switch_ca_cert_count;
+
+int ff_mbedtls_init(void)
+{
+    u32 ids = SslCaCertificateId_All, total = 0, bufsz = 0, i, n = 0;
+    SslBuiltInCertificateInfo *infos;
+    void *buf;
+    Result rc;
+
+    if (switch_ca_certs)
+        return 0;
+
+    /* Reuse the "ssl" service if already initialised (e.g. by curl); never
+     * call sslExit() as the service guard is reference counted. */
+    if (!serviceIsActive(sslGetServiceSession())) {
+        rc = sslInitialize(0x3);
+        if (R_FAILED(rc))
+            return 0;
+    }
+
+    rc = sslGetCertificateBufSize(&ids, 1, &bufsz);
+    if (R_FAILED(rc) || !bufsz || !(buf = av_malloc(bufsz)))
+        return 0;
+
+    rc = sslGetCertificates(buf, bufsz, &ids, 1, &total);
+    if (R_FAILED(rc)) {
+        av_free(buf);
+        return 0;
+    }
+
+    switch_ca_certs = av_calloc(total, sizeof(*switch_ca_certs));
+    for (i = 0, infos = buf; switch_ca_certs && i < total; i++, infos++) {
+        if (infos->status != SslTrustedCertStatus_EnabledTrusted ||
+            !infos->cert_data || !infos->cert_size)
+            continue;
+        switch_ca_certs[n].der = av_memdup(infos->cert_data, infos->cert_size);
+        switch_ca_certs[n].size = infos->cert_size;
+        if (switch_ca_certs[n].der)
+            n++;
+    }
+
+    av_free(buf);
+    switch_ca_cert_count = n;
+    av_log(NULL, AV_LOG_VERBOSE, "cached %d system CA certificates\n", n);
+    return 0;
+}
+
+void ff_mbedtls_deinit(void)
+{
+    for (int i = 0; i < switch_ca_cert_count; i++)
+        av_freep(&switch_ca_certs[i].der);
+    av_freep(&switch_ca_certs);
+    switch_ca_cert_count = 0;
+}
+#else
+int ff_mbedtls_init(void)   { return 0; }
+void ff_mbedtls_deinit(void) {}
+#endif
+
 typedef struct TLSContext {
     const AVClass *class;
     TLSShared tls_shared;
@@ -228,6 +296,28 @@ static int tls_open(URLContext *h, const char *uri, int flags, AVDictionary **op
             goto fail;
         }
     }
+#if defined(__SWITCH__)
+    else {
+        int loaded = 0;
+
+        // No CA file given: fall back to the console's built-in CA certificates.
+        if (!switch_ca_certs)
+            ff_mbedtls_init();
+
+        for (int i = 0; i < switch_ca_cert_count; i++)
+            if (!mbedtls_x509_crt_parse_der(&tls_ctx->ca_cert,
+                                            switch_ca_certs[i].der,
+                                            switch_ca_certs[i].size))
+                loaded++;
+
+        if (loaded) {
+            av_log(h, AV_LOG_VERBOSE, "loaded %d system CA certificates\n", loaded);
+        } else if (shr->verify) {
+            av_log(h, AV_LOG_ERROR, "failed to load system CA certificates\n");
+            goto fail;
+        }
+    }
+#endif
 
     // load own certificate
     if (shr->cert_file) {
