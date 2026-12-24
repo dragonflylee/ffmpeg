@@ -84,7 +84,21 @@ static int tls_open(URLContext *h, const char *uri, int flags, AVDictionary **op
         rc = sslConnectionSetIoMode(&tls_ctx->conn, iomode);
     }
 
+    if (R_SUCCEEDED(rc)) {
+        AVDictionaryEntry *t = options ? av_dict_get(*options, "timeout", NULL, 0) : NULL;
+        int64_t timeout_us = (t && t->value) ? strtoll(t->value, NULL, 10) : h->rw_timeout;
+        if (timeout_us > 0) {
+            rc = sslConnectionSetIoTimeout(&tls_ctx->conn, timeout_us / 1000);
+            if (R_FAILED(rc))
+                av_log(h, AV_LOG_DEBUG, "sslConnectionSetIoTimeout: 0x%X\n", R_VALUE(rc));
+        }
+    }
+
     while (rc = sslConnectionDoHandshake(&tls_ctx->conn, NULL, NULL, NULL, 0)) {
+        if (ff_check_interrupt(&h->interrupt_callback)) {
+            ret = AVERROR_EXIT;
+            goto fail;
+        }
         if (R_VALUE(rc) == MAKERESULT(123, 204)) { // PR_WOULD_BLOCK_ERROR
             av_usleep(10000);
             continue;
@@ -109,10 +123,13 @@ static int tls_read(URLContext *h, uint8_t *buf, int size)
     TLSContext *tls_ctx = h->priv_data;
     Result rc = 0;
     u32 out_size = 0;
+
+    tls_ctx->tls_shared.tcp->flags &= ~AVIO_FLAG_NONBLOCK;
+    tls_ctx->tls_shared.tcp->flags |= h->flags & AVIO_FLAG_NONBLOCK;
+
     rc = sslConnectionRead(&tls_ctx->conn, buf, size, &out_size);
-    if (R_SUCCEEDED(rc)) {
-        return out_size; // return read length
-    }
+    if (R_SUCCEEDED(rc))
+        return out_size ? (int)out_size : AVERROR_EOF;
     if (R_VALUE(rc) == MAKERESULT(123, 204)) { // PR_WOULD_BLOCK_ERROR
         return AVERROR(EAGAIN);
     }
@@ -125,6 +142,10 @@ static int tls_write(URLContext *h, const uint8_t *buf, int size)
     TLSContext *tls_ctx = h->priv_data;
     Result rc = 0;
     u32 out_size = 0;
+
+    tls_ctx->tls_shared.tcp->flags &= ~AVIO_FLAG_NONBLOCK;
+    tls_ctx->tls_shared.tcp->flags |= h->flags & AVIO_FLAG_NONBLOCK;
+
     rc = sslConnectionWrite(&tls_ctx->conn, buf, size, &out_size);
     if (R_SUCCEEDED(rc)) {
         return out_size; // return written length
